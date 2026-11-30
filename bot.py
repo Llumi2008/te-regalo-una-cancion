@@ -31,7 +31,7 @@ def obtener_ultima_version():
     try:
         resultado = subprocess.run(
             ["git", "describe", "--tags", "--abbrev=0"],
-            capture_output=True, text=True, check=True
+            capture_output=True, text=True, check=True, timeout=10
         )
         tag = resultado.stdout.strip()
         return tag if tag else "v1.0.0"
@@ -80,24 +80,28 @@ def crear_github_release(tag_name, release_name, body_text, pdf_path=None):
         "prerelease": False
     }
 
-    response = requests.post(url, json=data, headers=headers)
-    if response.status_code in [200, 201]:
-        release_info = response.json()
-        upload_url = release_info.get("upload_url", "").split("{")[0]
+    try:
+        response = requests.post(url, json=data, headers=headers, timeout=15)
+        if response.status_code in [200, 201]:
+            release_info = response.json()
+            upload_url = release_info.get("upload_url", "").split("{")[0]
 
-        # Adjuntar opcionalmente el PDF como Asset en el Release
-        if pdf_path and os.path.exists(pdf_path) and upload_url:
-            asset_headers = headers.copy()
-            asset_headers["Content-Type"] = "application/pdf"
-            with open(pdf_path, "rb") as f:
-                requests.post(
-                    f"{upload_url}?name=te_doy_una_cancion.pdf",
-                    headers=asset_headers,
-                    data=f
-                )
-        return True, "Release publicado exitosamente en GitHub"
-    else:
-        return False, f"API Error ({response.status_code}): {response.text}"
+            # Adjuntar opcionalmente el PDF como Asset en el Release
+            if pdf_path and os.path.exists(pdf_path) and upload_url:
+                asset_headers = headers.copy()
+                asset_headers["Content-Type"] = "application/pdf"
+                with open(pdf_path, "rb") as f:
+                    requests.post(
+                        f"{upload_url}?name=te_doy_una_cancion.pdf",
+                        headers=asset_headers,
+                        data=f,
+                        timeout=30
+                    )
+            return True, "Release publicado exitosamente en GitHub"
+        else:
+            return False, f"API Error ({response.status_code}): {response.text}"
+    except requests.RequestException as e:
+        return False, f"Error de red al conectar con GitHub API: {str(e)}"
 
 @bot.message_handler(commands=['start', 'help'])
 def send_welcome(message):
@@ -176,7 +180,17 @@ def procesar_descripcion_y_publicar(message):
 
     chat_id = message.chat.id
     datos = user_data.get(chat_id, {})
-    tag_version = datos.get('version', 'v1.1.0')
+    tag_version = datos.get('version')
+
+    # Validar la persistencia del estado en memoria
+    if not tag_version:
+        bot.send_message(
+            chat_id,
+            "⚠️ <b>Sesión expirada o no se encontró la versión elegida.</b> Por favor vuelve a enviar el PDF.",
+            parse_mode="HTML"
+        )
+        return
+
     descripcion = message.text.strip()
 
     bot.send_message(
@@ -188,25 +202,25 @@ def procesar_descripcion_y_publicar(message):
     pdf_path = os.path.join("pdf", "te doy una cancion.pdf")
 
     try:
-        # 1. Sincronizar cambios previos del servidor mediante rebase
-        subprocess.run(["git", "pull", "origin", "main", "--rebase"], capture_output=True, text=True)
+        # 1. Sincronizar cambios previos mediante rebase (con timeout)
+        subprocess.run(["git", "pull", "origin", "main", "--rebase"], capture_output=True, text=True, check=True, timeout=30)
 
         # 2. Agregar archivos nuevos o modificados
-        subprocess.run(["git", "add", "."], capture_output=True, text=True, check=True)
+        subprocess.run(["git", "add", "."], capture_output=True, text=True, check=True, timeout=10)
 
-        # 3. Commit (permitiendo commits vacíos si no hay cambios en archivos)
+        # 3. Commit
         subprocess.run([
             "git", "commit", "--allow-empty", "-m", f"Actualización {tag_version}: {descripcion}"
-        ], capture_output=True, text=True, check=True)
+        ], capture_output=True, text=True, check=True, timeout=15)
 
         # 4. Enviar cambios a la rama principal
-        subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=True)
+        subprocess.run(["git", "push", "origin", "main"], capture_output=True, text=True, check=True, timeout=30)
 
-        # 5. Crear o sobrescribir el Tag local y remoto
-        subprocess.run(["git", "tag", "-fa", tag_version, "-m", descripcion], capture_output=True, text=True, check=True)
-        subprocess.run(["git", "push", "origin", tag_version, "--force"], capture_output=True, text=True, check=True)
+        # 5. Crear y enviar Tag
+        subprocess.run(["git", "tag", "-fa", tag_version, "-m", descripcion], capture_output=True, text=True, check=True, timeout=10)
+        subprocess.run(["git", "push", "origin", tag_version, "--force"], capture_output=True, text=True, check=True, timeout=30)
 
-        # 6. Publicar Release en GitHub (si está configurado GITHUB_TOKEN)
+        # 6. Publicar Release en GitHub
         release_exito, msg_release = crear_github_release(
             tag_name=tag_version,
             release_name=f"Cancionero {tag_version}",
@@ -214,17 +228,16 @@ def procesar_descripcion_y_publicar(message):
             pdf_path=pdf_path
         )
 
-        # 7. Formato listo para copiar a WhatsApp
+        # 7. Nuevo formato personalizado para WhatsApp
         mensaje_whatsapp = (
-            f"🎶 *CANCIONERO DEL CORO ACTUALIZADO* 🎶\n\n"
+            f"🎵 *Te Doy Una Canción - Actualización* 🎵\n\n"
             f"📌 *Versión:* {tag_version}\n"
             f"📝 *Novedades:*\n{descripcion}\n\n"
             f"📖 *Consulta o descarga el cancionero en línea aquí:*\n"
             f"https://llumi2008.github.io/te-regalo-una-cancion/\n\n"
-            f"¡Dios les bendiga!"
+            f"Por favor revisar el documento e imprimir, ¡gracias!"
         )
 
-        # Escapar datos para formato HTML seguro en Telegram
         tag_clean = html.escape(tag_version)
         release_clean = html.escape(str(msg_release))
         wa_clean = html.escape(mensaje_whatsapp)
@@ -238,11 +251,24 @@ def procesar_descripcion_y_publicar(message):
             parse_mode="HTML"
         )
 
+        # Limpiar estado tras finalizar
+        user_data.pop(chat_id, None)
+
     except subprocess.CalledProcessError as e:
+        # En caso de error o conflicto de git, abortar el rebase para evitar bloqueos futuros
+        subprocess.run(["git", "rebase", "--abort"], capture_output=True, text=True)
         error_detallado = e.stderr.strip() if hasattr(e, 'stderr') and e.stderr else str(e)
         bot.send_message(
             chat_id, 
             f"❌ <b>Error al ejecutar comandos de Git:</b>\n<code>{html.escape(error_detallado)}</code>",
+            parse_mode="HTML"
+        )
+    except subprocess.TimeoutExpired:
+        # Manejo si algún proceso de Git se congela
+        subprocess.run(["git", "rebase", "--abort"], capture_output=True, text=True)
+        bot.send_message(
+            chat_id,
+            "❌ <b>Error:</b> La operación de Git o la red tardó demasiado y expiró.",
             parse_mode="HTML"
         )
 
